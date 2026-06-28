@@ -15,6 +15,8 @@ from isaaclab_rl.rsl_rl import (
 @configclass
 class WarpAUVPPORunnerCfg(RslRlOnPolicyRunnerCfg):
     num_steps_per_env = 24
+    # 当前环境只返回 policy 观测组；显式声明 critic 同用该组，避免依赖 RSL-RL 的自动推断。
+    obs_groups = {"policy": ["policy"], "critic": ["policy"]}
     max_iterations = 400
     save_interval = 50
     experiment_name = "warpauv_direct"

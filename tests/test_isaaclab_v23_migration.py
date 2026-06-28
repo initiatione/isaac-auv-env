@@ -12,6 +12,13 @@ def test_rsl_rl_cfg_uses_v23_observation_normalization_fields():
     assert "critic_obs_normalization=True" in text.replace(" ", "")
 
 
+def test_rsl_rl_cfg_declares_actor_and_critic_observation_groups():
+    text = (ROOT / "agents" / "rsl_rl_ppo_cfg.py").read_text()
+    compact_text = text.replace(" ", "")
+
+    assert 'obs_groups={"policy":["policy"],"critic":["policy"]}' in compact_text
+
+
 def test_gym_registration_uses_package_relative_entry_points():
     text = (ROOT / "__init__.py").read_text()
 
