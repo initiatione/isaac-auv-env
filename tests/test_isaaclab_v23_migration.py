@@ -28,3 +28,10 @@ def test_custom_play_workflows_use_parse_env_cfg_device_argument():
         text = path.read_text()
         assert "use_gpu=" not in text, path
         assert "device=" in text, path
+
+
+def test_warpauv_rigid_object_disables_usd_articulation_root():
+    text = (ROOT / "assets" / "warpauv.py").read_text()
+
+    assert "articulation_props=sim_utils.ArticulationRootPropertiesCfg" in text
+    assert "articulation_enabled=False" in text.replace(" ", "")
