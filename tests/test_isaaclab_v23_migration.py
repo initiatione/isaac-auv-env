@@ -1,0 +1,30 @@
+from pathlib import Path
+
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def test_rsl_rl_cfg_uses_v23_observation_normalization_fields():
+    text = (ROOT / "agents" / "rsl_rl_ppo_cfg.py").read_text()
+
+    assert "empirical_normalization" not in text
+    assert "actor_obs_normalization=True" in text.replace(" ", "")
+    assert "critic_obs_normalization=True" in text.replace(" ", "")
+
+
+def test_gym_registration_uses_package_relative_entry_points():
+    text = (ROOT / "__init__.py").read_text()
+
+    assert 'entry_point=f"{__name__}.warpauv_env:WarpAUVEnv"' in text
+    assert '"env_cfg_entry_point": f"{__name__}.warpauv_env:WarpAUVEnvCfg"' in text
+    assert '"rsl_rl_cfg_entry_point": f"{agents.__name__}.rsl_rl_ppo_cfg:WarpAUVPPORunnerCfg"' in text
+
+
+def test_custom_play_workflows_use_parse_env_cfg_device_argument():
+    play_files = sorted((ROOT / "custom_workflows").glob("play*.py"))
+    assert play_files
+
+    for path in play_files:
+        text = path.read_text()
+        assert "use_gpu=" not in text, path
+        assert "device=" in text, path
