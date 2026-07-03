@@ -9,9 +9,6 @@ import cli_args  # isort: skip
 # add argparse arguments
 parser = argparse.ArgumentParser(description="Train an RL agent with RSL-RL.")
 parser.add_argument(
-    "--cpu", action="store_true", default=False, help="Use CPU pipeline."
-)
-parser.add_argument(
     "--disable_fabric",
     action="store_true",
     default=False,
@@ -76,10 +73,22 @@ simulation_app = app_launcher.app
 import gymnasium as gym
 import os
 import torch
-import pandas as pd
-import wandb
+import csv
 import numpy as np
 import math
+
+try:
+    import wandb
+except ModuleNotFoundError:
+    # wandb 只是评估可视化依赖，缺失时仍保留本地 CSV 复现结果。
+    class _NoOpWandb:
+        def init(self, *args, **kwargs):
+            print("[INFO] wandb is not installed. Skipping wandb logging.")
+
+        def log(self, *args, **kwargs):
+            pass
+
+    wandb = _NoOpWandb()
 
 from rsl_rl.runners import OnPolicyRunner
 from policy_export import export_policy
@@ -106,9 +115,7 @@ from asymmetric_noise_cfg import *
 def main():
     """Play with RSL-RL agent."""
     # parse configuration
-    sim_device = (
-        "cpu" if args_cli.cpu else getattr(args_cli, "device", None) or "cuda:0"
-    )
+    sim_device = getattr(args_cli, "device", None) or "cuda:0"
     env_cfg = parse_env_cfg(
         args_cli.task,
         device=sim_device,
@@ -165,7 +172,8 @@ def main():
 
     env_cfg.use_boundaries = False
     env_cfg.cap_episode_length = False
-    env_cfg.episode_length_before_reset = 50
+    # 评估要覆盖 8 个速度/姿态方向，每个方向 50 步；reset 必须晚于整场评估。
+    env_cfg.episode_length_before_reset = 8 * 50 + 1
 
     agent_cfg: RslRlOnPolicyRunnerCfg = cli_args.parse_rsl_rl_cfg(
         args_cli.task, args_cli
@@ -220,25 +228,8 @@ def main():
     # path for saving csv logs
     eval_csv_path = os.path.join(save_path, "logs.csv")
 
-    # create dataframe to save results into
-    log_df = pd.DataFrame(
-        columns=[
-            "des_x_vel",
-            "des_y_vel",
-            "des_z_vel",
-            "des_roll_vel",
-            "des_pitch_vel",
-            "des_yaw_vel",
-            "true_x_vel",
-            "true_y_vel",
-            "true_z_vel",
-            "true_roll_vel",
-            "true_pitch_vel",
-            "true_yaw_vel",
-            "mse",
-            "reward",
-        ]
-    )
+    # 使用标准库缓存评估记录，避免复现时额外依赖 pandas。
+    log_rows = []
 
     # obtain the trained policy for inference
     policy = ppo_runner.get_inference_policy(device=env.unwrapped.device)
@@ -352,13 +343,17 @@ def main():
 
         wandb.log(log_row)
 
-        log_df = log_df._append(log_row, ignore_index=True)
+        log_rows.append(log_row)
 
         action_iter = action_iter + 1
         action_ix = action_iter // steps_per_action
 
-    # save logs dataframe
-    log_df.to_csv(eval_csv_path)
+    # save csv logs
+    if log_rows:
+        with open(eval_csv_path, "w", newline="") as csv_file:
+            writer = csv.DictWriter(csv_file, fieldnames=log_rows[0].keys())
+            writer.writeheader()
+            writer.writerows(log_rows)
 
     # close the simulator
     env.close()

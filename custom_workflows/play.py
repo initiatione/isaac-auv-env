@@ -8,9 +8,6 @@ import cli_args  # isort: skip
 # add argparse arguments
 parser = argparse.ArgumentParser(description="Train an RL agent with RSL-RL.")
 parser.add_argument(
-    "--cpu", action="store_true", default=False, help="Use CPU pipeline."
-)
-parser.add_argument(
     "--disable_fabric",
     action="store_true",
     default=False,
@@ -55,9 +52,7 @@ from isaaclab_rl.rsl_rl import (
 def main():
     """Play with RSL-RL agent."""
     # parse configuration
-    sim_device = (
-        "cpu" if args_cli.cpu else getattr(args_cli, "device", None) or "cuda:0"
-    )
+    sim_device = getattr(args_cli, "device", None) or "cuda:0"
     env_cfg = parse_env_cfg(
         args_cli.task,
         device=sim_device,

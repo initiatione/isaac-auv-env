@@ -2,18 +2,14 @@ import argparse
 
 from isaaclab.app import AppLauncher
 
-import cv2
-import numpy as np
 import isaaclab.utils.math as math_utils
 
 # local imports
 import cli_args  # isort: skip
+from cv2_control import create_control_window, read_control_key
 
 # add argparse arguments
 parser = argparse.ArgumentParser(description="Train an RL agent with RSL-RL.")
-parser.add_argument(
-    "--cpu", action="store_true", default=False, help="Use CPU pipeline."
-)
 parser.add_argument(
     "--disable_fabric",
     action="store_true",
@@ -82,9 +78,7 @@ def wrap_to_pi(angle_tensor):
 def main():
     """Play with RSL-RL agent."""
     # parse configuration
-    sim_device = (
-        "cpu" if args_cli.cpu else getattr(args_cli, "device", None) or "cuda:0"
-    )
+    sim_device = getattr(args_cli, "device", None) or "cuda:0"
     env_cfg = parse_env_cfg(
         args_cli.task,
         device=sim_device,
@@ -132,7 +126,7 @@ def main():
     )
     des_position_w = torch.zeros(1, 3, device=env.unwrapped.device)
 
-    cv2.imshow("control here", np.zeros((100, 100, 3)))
+    cv2_controls_enabled = create_control_window("control here")
 
     # reset environment
 
@@ -148,7 +142,7 @@ def main():
 
     while simulation_app.is_running():
 
-        k = cv2.waitKey(1)
+        k = read_control_key(cv2_controls_enabled)
 
         # Update desired orientations
         if k == ord("i"):

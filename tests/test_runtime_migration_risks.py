@@ -24,3 +24,16 @@ def test_thruster_extrinsics_avoid_legacy_cpu_tensor_constructors_and_debug_prin
     assert "print(" not in executable_text
     assert "device=device" in text
     assert "dtype=torch.float32" in text
+
+
+def test_cv2_control_window_is_optional_for_play_scripts():
+    helper = (ROOT / "custom_workflows" / "cv2_control.py").read_text()
+    play_poshold = (ROOT / "custom_workflows" / "play_poshold.py").read_text()
+    play_controls = (ROOT / "custom_workflows" / "play_controls.py").read_text()
+
+    assert "except cv2.error" in helper
+    assert "return -1" in helper
+    assert "create_control_window" in play_poshold
+    assert "read_control_key" in play_poshold
+    assert "create_control_window" in play_controls
+    assert "read_control_key" in play_controls

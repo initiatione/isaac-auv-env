@@ -9,9 +9,6 @@ import cli_args  # isort: skip
 # add argparse arguments
 parser = argparse.ArgumentParser(description="Train an RL agent with RSL-RL.")
 parser.add_argument(
-    "--cpu", action="store_true", default=False, help="Use CPU pipeline."
-)
-parser.add_argument(
     "--disable_fabric",
     action="store_true",
     default=False,
@@ -59,6 +56,28 @@ parser.add_argument(
     required=True,
     help="Standard deviation of observation noise distribution",
 )
+parser.add_argument(
+    "--episode_length_before_reset",
+    type=int,
+    default=None,
+    help=(
+        "Optional timeout reset during publication eval. Leave unset when using "
+        "manual per-goal resets, otherwise Isaac Lab 2.3 may log post-reset "
+        "state as the segment endpoint."
+    ),
+)
+parser.add_argument(
+    "--reset_between_goals",
+    action=argparse.BooleanOptionalAction,
+    default=True,
+    help="Manually reset after each 300-step goal segment for Table III-style eval.",
+)
+parser.add_argument(
+    "--result_suffix",
+    type=str,
+    default=None,
+    help="Optional suffix inserted before '_play' in the local result directory.",
+)
 
 # append RSL-RL cli arguments
 cli_args.add_rsl_rl_args(parser)
@@ -76,10 +95,23 @@ simulation_app = app_launcher.app
 import gymnasium as gym
 import os
 import torch
-import pandas as pd
-import wandb
+import csv
+import json
 import numpy as np
 import math
+
+try:
+    import wandb
+except ModuleNotFoundError:
+    # wandb 只是评估可视化依赖，缺失时仍保留本地 CSV 复现结果。
+    class _NoOpWandb:
+        def init(self, *args, **kwargs):
+            print("[INFO] wandb is not installed. Skipping wandb logging.")
+
+        def log(self, *args, **kwargs):
+            pass
+
+    wandb = _NoOpWandb()
 
 from rsl_rl.runners import OnPolicyRunner
 from policy_export import export_policy
@@ -106,12 +138,28 @@ sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 from asymmetric_noise_cfg import *
 
 
+def _disable_obs_normalization_for_legacy_weights(custom_weights, agent_cfg):
+    if not custom_weights:
+        return
+
+    checkpoint = torch.load(custom_weights, map_location="cpu", weights_only=False)
+    state_dict = checkpoint.get("model_state_dict", checkpoint)
+    if "actor_obs_normalizer._mean" in state_dict:
+        return
+
+    print(
+        "[INFO] Custom weights do not contain RSL-RL observation normalizer "
+        "state. Disabling actor/critic observation normalization for legacy "
+        "checkpoint compatibility."
+    )
+    agent_cfg.policy.actor_obs_normalization = False
+    agent_cfg.policy.critic_obs_normalization = False
+
+
 def main():
     """Play with RSL-RL agent."""
     # parse configuration
-    sim_device = (
-        "cpu" if args_cli.cpu else getattr(args_cli, "device", None) or "cuda:0"
-    )
+    sim_device = getattr(args_cli, "device", None) or "cuda:0"
     env_cfg = parse_env_cfg(
         args_cli.task,
         device=sim_device,
@@ -125,7 +173,9 @@ def main():
 
     env_cfg.use_boundaries = False
     env_cfg.cap_episode_length = False
-    env_cfg.episode_length_before_reset = 300
+    # Manual per-goal resets preserve the upstream Table III eval semantics
+    # without logging Isaac Lab 2.3 post-timeout reset state as an endpoint.
+    env_cfg.episode_length_before_reset = args_cli.episode_length_before_reset
 
     env_cfg.goal_spawn_radius = 5
 
@@ -134,6 +184,7 @@ def main():
     agent_cfg: RslRlOnPolicyRunnerCfg = cli_args.parse_rsl_rl_cfg(
         args_cli.task, args_cli
     )
+    _disable_obs_normalization_for_legacy_weights(args_cli.custom_weights, agent_cfg)
 
     # create isaac environment
     env = gym.make(args_cli.task, cfg=env_cfg)
@@ -167,42 +218,31 @@ def main():
     print(f"[INFO]: Loading model checkpoint from: {resume_path}")
 
     # create dir to save logs into
+    result_name = agent_cfg.load_checkpoint[:-3]
+    if args_cli.result_suffix:
+        result_name = f"{result_name}_{args_cli.result_suffix}"
     save_path = os.path.join(
         "source",
         "results",
         "rsl_rl",
         agent_cfg.experiment_name,
         agent_cfg.load_run,
-        agent_cfg.load_checkpoint[:-3] + "_play",
+        result_name + "_play",
     )
 
     if not os.path.exists(save_path):
         os.makedirs(save_path)
 
     print(f"[INFO]: Saving results into: {save_path}")
+    with open(os.path.join(save_path, "eval_config.txt"), "w") as config_file:
+        json.dump(vars(args_cli), config_file, indent=2, sort_keys=True)
+        config_file.write("\n")
 
     # path for saving csv logs
     eval_csv_path = os.path.join(save_path, "logs.csv")
 
-    # create dataframe to save results into
-    log_df = pd.DataFrame(
-        columns=[
-            "des_x_vel",
-            "des_y_vel",
-            "des_z_vel",
-            "des_roll_vel",
-            "des_pitch_vel",
-            "des_yaw_vel",
-            "true_x_vel",
-            "true_y_vel",
-            "true_z_vel",
-            "true_roll_vel",
-            "true_pitch_vel",
-            "true_yaw_vel",
-            "mse",
-            "reward",
-        ]
-    )
+    # 使用标准库缓存评估记录，避免复现时额外依赖 pandas。
+    log_rows = []
 
     # obtain the trained policy for inference
     policy = ppo_runner.get_inference_policy(device=env.unwrapped.device)
@@ -243,7 +283,7 @@ def main():
         goal_orientation, goal_pos = goal_list[action_ix]
 
         # run everything in inference mode
-        with torch.inference_mode():
+        with torch.no_grad():
             des_ang_rpy = goal_orientation
             des_ang_quat = quat_from_euler_xyz(
                 torch.tensor([des_ang_rpy[0]], device=policy_obs.device),
@@ -279,7 +319,7 @@ def main():
             pos_reward = 0.2 * np.exp(-1 * (pos_error**2))
 
             true_ang = policy_obs[0, 7:11]
-            ang_error = quat_error_magnitude(des_ang_quat[0], true_ang.cpu()).item()
+            ang_error = quat_error_magnitude(des_ang_quat[0], true_ang).item()
             ang_reward = 0.5 * np.exp(-1 * (ang_error**2))
 
             true_ang_rpy = euler_xyz_from_quat(torch.unsqueeze(true_ang, 0))
@@ -335,12 +375,23 @@ def main():
         if (action_iter % steps_per_action) != 0:
             wandb.log(log_row)
 
-        log_df = log_df._append(log_row, ignore_index=True)
+        log_rows.append(log_row)
 
         action_ix = action_iter // steps_per_action
+        if (
+            args_cli.reset_between_goals
+            and action_iter % steps_per_action == 0
+            and action_ix < len(goal_list)
+        ):
+            obs, _ = env.reset()
+            policy_obs = obs["policy"]
 
-    # save logs dataframe
-    log_df.to_csv(eval_csv_path)
+    # save csv logs
+    if log_rows:
+        with open(eval_csv_path, "w", newline="") as csv_file:
+            writer = csv.DictWriter(csv_file, fieldnames=log_rows[0].keys())
+            writer.writeheader()
+            writer.writerows(log_rows)
 
     # close the simulator
     env.close()

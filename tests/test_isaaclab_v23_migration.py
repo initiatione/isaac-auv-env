@@ -42,3 +42,22 @@ def test_warpauv_rigid_object_disables_usd_articulation_root():
 
     assert "articulation_props=sim_utils.ArticulationRootPropertiesCfg" in text
     assert "articulation_enabled=False" in text.replace(" ", "")
+
+
+def test_warpauv_env_logs_publication_metrics_to_rsl_rl_terminal():
+    text = (ROOT / "warpauv_env.py").read_text()
+
+    assert 'self.extras["log"]' in text
+    for metric_name in [
+        "Episode/pos_error",
+        "Episode/ang_error",
+        "Episode/pos_mse",
+        "Episode/ang_mse",
+        "Episode/action_cost",
+        "Episode/pos_reward",
+        "Episode/ang_reward",
+        "Episode/angvel_reward",
+        "Episode/action_reward",
+        "Episode/total_reward",
+    ]:
+        assert metric_name in text

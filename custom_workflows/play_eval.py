@@ -8,9 +8,6 @@ import cli_args  # isort: skip
 # add argparse arguments
 parser = argparse.ArgumentParser(description="Train an RL agent with RSL-RL.")
 parser.add_argument(
-    "--cpu", action="store_true", default=False, help="Use CPU pipeline."
-)
-parser.add_argument(
     "--disable_fabric",
     action="store_true",
     default=False,
@@ -40,7 +37,7 @@ simulation_app = app_launcher.app
 import gymnasium as gym
 import os
 import torch
-import pandas as pd
+import csv
 
 from rsl_rl.runners import OnPolicyRunner
 from policy_export import export_policy
@@ -57,9 +54,7 @@ from isaaclab_rl.rsl_rl import (
 def main():
     """Play with RSL-RL agent."""
     # parse configuration
-    sim_device = (
-        "cpu" if args_cli.cpu else getattr(args_cli, "device", None) or "cuda:0"
-    )
+    sim_device = getattr(args_cli, "device", None) or "cuda:0"
     env_cfg = parse_env_cfg(
         args_cli.task,
         device=sim_device,
@@ -106,25 +101,25 @@ def main():
 
     print(f"[INFO]: Saving results into: {save_path}")
 
-    # create dataframe to save results into
-    log_df = pd.DataFrame(
-        columns=[
-            "des_x_vel",
-            "des_y_vel",
-            "des_z_vel",
-            "des_roll_vel",
-            "des_pitch_vel",
-            "des_yaw_vel",
-            "true_x_vel",
-            "true_y_vel",
-            "true_z_vel",
-            "true_roll_vel",
-            "true_pitch_vel",
-            "true_yaw_vel",
-            "mse",
-            "reward",
-        ]
-    )
+    # 使用标准库缓存评估记录，避免运行脚本依赖 pandas。
+    log_columns = [
+        "des_x_vel",
+        "des_y_vel",
+        "des_z_vel",
+        "des_roll_vel",
+        "des_pitch_vel",
+        "des_yaw_vel",
+        "true_x_vel",
+        "true_y_vel",
+        "true_z_vel",
+        "true_roll_vel",
+        "true_pitch_vel",
+        "true_yaw_vel",
+        "mse",
+        "reward",
+    ]
+    log_rows = []
+    csv_written = False
 
     # obtain the trained policy for inference
     policy = ppo_runner.get_inference_policy(device=env.unwrapped.device)
@@ -164,9 +159,14 @@ def main():
         if action_ix < len(axes_directions_list):
             axis, direction = axes_directions_list[action_ix]
         else:
-            if action_ix == len(axes_directions_list):
-                # save the log df
-                log_df.to_csv(os.path.join(save_path, "logs.csv"))
+            if action_ix == len(axes_directions_list) and not csv_written:
+                with open(
+                    os.path.join(save_path, "logs.csv"), "w", newline=""
+                ) as csv_file:
+                    writer = csv.DictWriter(csv_file, fieldnames=log_columns)
+                    writer.writeheader()
+                    writer.writerows(log_rows)
+                csv_written = True
 
             axis = -1
 
@@ -191,12 +191,12 @@ def main():
             error = torch.norm(des_vels - true_vels)
             reward = torch.exp(-1 * error)
 
-        log_row = (
+        log_values = (
             [vel.cpu().item() for vel in des_vels]
             + [vel.cpu().item() for vel in true_vels]
             + [error.cpu().item(), reward.cpu().item()]
         )
-        log_df[len(log_df.index)] = log_row
+        log_rows.append(dict(zip(log_columns, log_values)))
 
         action_iter = action_iter + 1
 
